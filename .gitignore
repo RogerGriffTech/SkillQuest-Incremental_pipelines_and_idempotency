@@ -13,3 +13,11 @@ venv/
 
 # Allow environment variable templates
 !.env.example
+# Locally generated datasets and Delta tables
+data/
+
+# Spark runtime artifacts
+spark-warehouse/
+metastore_db/
+derby.log
+artifacts/
