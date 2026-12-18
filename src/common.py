@@ -6,7 +6,7 @@ def create_spark_session(app_name):
     builder = (
         SparkSession.builder
         .appName(app_name)
-        .master("local[*]")
+        .master("local[2]")
         .config("spark.driver.host", "127.0.0.1")
         .config("spark.driver.bindAddress", "127.0.0.1")
         .config(
