@@ -56,16 +56,19 @@ SCHEMA = """
 """
 
 
-def generate_records():
+def generate_records(
+    start_date=START_DATE,
+    num_days=NUM_DAYS,
+    starting_movement_number=1,
+    random_seed=RANDOM_SEED
+):
 
-    rng = random.Random(RANDOM_SEED)
-
+    rng = random.Random(random_seed)
     records = []
-    movement_number = 1
+    movement_number = starting_movement_number
 
-    for day in range(NUM_DAYS):
-
-        movement_date = START_DATE + timedelta(days=day)
+    for day in range(num_days):
+        movement_date = start_date + timedelta(days=day)
 
         for _ in range(MOVEMENTS_PER_DAY):
 
