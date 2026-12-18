@@ -1,13 +1,15 @@
-from pyspark.sql import functions as F
 
+import argparse
+
+from datetime import datetime, timezone
+
+from pyspark.sql import functions as F
 from delta.tables import DeltaTable
 
 from src.common import create_spark_session
 from src.generate_source import SOURCE_PATH
 from src.initialize_watermark import WATERMARK_PATH, PIPELINE_NAME
 from src.initialize_target import TARGET_PATH
-
-from datetime import datetime, timezone
 
 
 def get_last_watermark(spark):
@@ -20,7 +22,9 @@ def get_last_watermark(spark):
     )
 
     records = watermark_df.select(
-        F.col("last_watermark").cast("string").alias("last_watermark")
+        F.col("last_watermark")
+        .cast("string")
+        .alias("last_watermark")
     ).collect()
 
     if len(records) != 1:
@@ -78,12 +82,16 @@ def extract_incremental_records(
     return source_df.filter(
         (
             F.col("updated_at")
-            > F.lit(lower_watermark.isoformat(sep=" ")).cast("timestamp_ntz")
+            > F.lit(
+                lower_watermark.isoformat(sep=" ")
+            ).cast("timestamp_ntz")
         )
         &
         (
             F.col("updated_at")
-            <= F.lit(upper_watermark.isoformat(sep=" ")).cast("timestamp_ntz")
+            <= F.lit(
+                upper_watermark.isoformat(sep=" ")
+            ).cast("timestamp_ntz")
         )
     )
 
@@ -101,15 +109,18 @@ def merge_into_target(spark, incremental_df):
 
     print(f"Target row count before MERGE: {target_count_before}")
 
-    # Validate incoming MERGE keys
+    # Validate incoming MERGE keys and timestamps
     invalid_keys = incremental_df.filter(
         F.col("movement_id").isNull()
         | F.col("updated_at").isNull()
     ).count()
 
     if invalid_keys > 0:
-        raise ValueError("Incoming records contain invalid MERGE keys or timestamps.")
+        raise ValueError(
+            "Incoming records contain invalid MERGE keys or timestamps."
+        )
 
+    # Validate incoming key uniqueness
     duplicate_keys = (
         incremental_df.groupBy("movement_id")
         .count()
@@ -118,7 +129,9 @@ def merge_into_target(spark, incremental_df):
     )
 
     if duplicate_keys > 0:
-        raise ValueError("Duplicate movement IDs detected in source batch.")
+        raise ValueError(
+            "Duplicate movement IDs detected in source batch."
+        )
 
     # Execute MERGE
     (
@@ -141,9 +154,20 @@ def merge_into_target(spark, incremental_df):
         .first()["operationMetrics"]
     )
 
-    print(f"Source records: {merge_metrics.get('numSourceRows', 'N/A')}")
-    print(f"Inserted records: {merge_metrics.get('numTargetRowsInserted', 'N/A')}")
-    print(f"Updated records: {merge_metrics.get('numTargetRowsUpdated', 'N/A')}")
+    print(
+        f"Source records: "
+        f"{merge_metrics.get('numSourceRows', 'N/A')}"
+    )
+
+    print(
+        f"Inserted records: "
+        f"{merge_metrics.get('numTargetRowsInserted', 'N/A')}"
+    )
+
+    print(
+        f"Updated records: "
+        f"{merge_metrics.get('numTargetRowsUpdated', 'N/A')}"
+    )
 
     target_count_after = target_table.toDF().count()
 
@@ -168,7 +192,9 @@ def validate_loaded_batch(spark, incremental_df):
     print(f"Schema match: {schema_match}")
 
     if not schema_match:
-        raise ValueError("Source and target schemas do not match.")
+        raise ValueError(
+            "Source and target schemas do not match."
+        )
 
     # 2. Identify records belonging to the current batch
     batch_keys = incremental_df.select("movement_id").distinct()
@@ -297,7 +323,7 @@ def advance_watermark(
     print("\nWatermark advanced successfully!")
 
 
-def main():
+def main(simulate_failure=False):
 
     spark = create_spark_session("IncrementalInventoryLoad")
 
@@ -359,14 +385,32 @@ def main():
         # 8. MERGE extracted records into target
         merge_into_target(spark, incremental_df)
 
-# 9. Validate successfully merged records
+        # 9. Validate successfully merged records
         validate_loaded_batch(spark, incremental_df)
 
-# 10. Advance watermark only after successful processing
+        # Simulate a failure before watermark advancement
+        if simulate_failure:
+
+            print("\n--- Simulated Pipeline Failure ---")
+
+            print("Target MERGE and validation completed.")
+
+            print("Watermark advancement has not been executed.")
+
+            print(
+                f"Current persisted watermark: "
+                f"{get_last_watermark(spark)}"
+            )
+
+            raise RuntimeError(
+                "Simulated failure before watermark advancement."
+            )
+
+        # 10. Advance watermark only after successful processing
         advance_watermark(
-          spark,
-         lower_watermark,
-          upper_watermark
+            spark,
+            lower_watermark,
+            upper_watermark
         )
 
         print("\nIncremental load completed successfully!")
@@ -377,4 +421,17 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+
+    parser = argparse.ArgumentParser(
+        description="Incremental inventory loading pipeline"
+    )
+
+    parser.add_argument(
+        "--simulate-failure",
+        action="store_true",
+        help="Simulate a failure before watermark advancement"
+    )
+
+    args = parser.parse_args()
+
+    main(simulate_failure=args.simulate_failure)
