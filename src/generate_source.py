@@ -1,14 +1,13 @@
+
 import random
 
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
-import argparse
 
 from src.common import create_spark_session
 
 
-# Configuration
 RANDOM_SEED = 42
 START_DATE = date(2026, 12, 1)
 NUM_DAYS = 7
@@ -18,7 +17,6 @@ DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 SOURCE_PATH = DATA_DIR / "source" / "inventory_movements"
 
 
-# Ingredient catalog
 INGREDIENTS = [
     ("ING001", "Chicken Breast", "Meat", "KG"),
     ("ING002", "Ground Beef", "Meat", "KG"),
@@ -126,7 +124,7 @@ def generate_records(
     return records
 
 
-def main(simulate_failure=False):
+def main():
 
     spark = create_spark_session("GenerateInventorySource")
 
@@ -134,7 +132,10 @@ def main(simulate_failure=False):
 
         records = generate_records()
 
-        df = spark.createDataFrame(records, schema=SCHEMA)
+        df = spark.createDataFrame(
+            records,
+            schema=SCHEMA
+        )
 
         print("\nBig Data Delicacies - Inventory Source Generation")
 
