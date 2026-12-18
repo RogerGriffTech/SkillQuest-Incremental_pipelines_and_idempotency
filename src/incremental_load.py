@@ -7,7 +7,7 @@ from src.generate_source import SOURCE_PATH
 from src.initialize_watermark import WATERMARK_PATH, PIPELINE_NAME
 from src.initialize_target import TARGET_PATH
 
-from datetime import datetime
+from datetime import datetime, timezone
 
 
 def get_last_watermark(spark):
@@ -151,6 +151,152 @@ def merge_into_target(spark, incremental_df):
 
     print("\nDelta MERGE completed successfully!")
 
+
+def validate_loaded_batch(spark, incremental_df):
+
+    print("\n--- Incremental Batch Validation ---")
+
+    target_df = (
+        spark.read
+        .format("delta")
+        .load(str(TARGET_PATH))
+    )
+
+    # 1. Validate schema consistency
+    schema_match = incremental_df.schema == target_df.schema
+
+    print(f"Schema match: {schema_match}")
+
+    if not schema_match:
+        raise ValueError("Source and target schemas do not match.")
+
+    # 2. Identify records belonging to the current batch
+    batch_keys = incremental_df.select("movement_id").distinct()
+
+    target_batch_df = (
+        target_df.join(
+            batch_keys,
+            on="movement_id",
+            how="inner"
+        )
+        .select(*incremental_df.columns)
+    )
+
+    # 3. Compare batch row counts
+    source_count = incremental_df.count()
+    target_count = target_batch_df.count()
+
+    print(f"Extracted batch records: {source_count}")
+    print(f"Matching target records: {target_count}")
+
+    # 4. Validate target key uniqueness
+    duplicate_ids = (
+        target_df.groupBy("movement_id")
+        .count()
+        .filter(F.col("count") > 1)
+        .count()
+    )
+
+    null_ids = target_df.filter(
+        F.col("movement_id").isNull()
+    ).count()
+
+    print(f"Duplicate target movement IDs: {duplicate_ids}")
+    print(f"Null target movement IDs: {null_ids}")
+
+    # 5. Compare full record contents
+    source_only = incremental_df.exceptAll(
+        target_batch_df
+    ).count()
+
+    target_only = target_batch_df.exceptAll(
+        incremental_df
+    ).count()
+
+    print(f"Source batch content mismatches: {source_only}")
+    print(f"Target batch content mismatches: {target_only}")
+
+    # 6. Raise an exception if validation fails
+    if (
+        source_count != target_count
+        or duplicate_ids != 0
+        or null_ids != 0
+        or source_only != 0
+        or target_only != 0
+    ):
+        raise ValueError(
+            "Incremental batch validation failed. "
+            "Watermark will not be advanced."
+        )
+
+    print("\nIncremental batch validation passed!")
+
+
+def advance_watermark(
+    spark,
+    lower_watermark,
+    upper_watermark
+):
+
+    print("\n--- Watermark Advancement ---")
+
+    # Prevent backward or unnecessary watermark updates
+    if upper_watermark <= lower_watermark:
+        raise ValueError(
+            "New watermark must be greater than the previous watermark."
+        )
+
+    watermark_table = DeltaTable.forPath(
+        spark,
+        str(WATERMARK_PATH)
+    )
+
+    # Capture the successful processing time in UTC
+    successful_run = datetime.now(
+        timezone.utc
+    ).replace(tzinfo=None)
+
+    print(f"Previous watermark: {lower_watermark}")
+    print(f"New watermark: {upper_watermark}")
+
+    # Update the persisted control record
+    watermark_table.update(
+        condition=(
+            (F.col("pipeline_name") == PIPELINE_NAME)
+            &
+            (
+                F.col("last_watermark")
+                == F.lit(
+                    lower_watermark.isoformat(sep=" ")
+                ).cast("timestamp_ntz")
+            )
+        ),
+        set={
+            "last_watermark": F.lit(
+                upper_watermark.isoformat(sep=" ")
+            ).cast("timestamp_ntz"),
+
+            "last_successful_run": F.lit(
+                successful_run.isoformat(sep=" ")
+            ).cast("timestamp_ntz")
+        }
+    )
+
+    # Verify that the new watermark was persisted
+    persisted_watermark = get_last_watermark(spark)
+
+    if persisted_watermark != upper_watermark:
+        raise ValueError(
+            "Persisted watermark does not match the expected value."
+        )
+
+    print(f"Persisted watermark: {persisted_watermark}")
+
+    print(f"Successful run timestamp (UTC): {successful_run}")
+
+    print("\nWatermark advanced successfully!")
+
+
 def main():
 
     spark = create_spark_session("IncrementalInventoryLoad")
@@ -213,15 +359,17 @@ def main():
         # 8. MERGE extracted records into target
         merge_into_target(spark, incremental_df)
 
-        # The watermark must NOT be updated at this stage.
-        # MERGE and target validation have not been implemented.
+# 9. Validate successfully merged records
+        validate_loaded_batch(spark, incremental_df)
 
-        print("\nWatermark has not been advanced yet.")
-
-        print(
-            f"Current persisted watermark: "
-            f"{get_last_watermark(spark)}"
+# 10. Advance watermark only after successful processing
+        advance_watermark(
+          spark,
+         lower_watermark,
+          upper_watermark
         )
+
+        print("\nIncremental load completed successfully!")
 
     finally:
 
