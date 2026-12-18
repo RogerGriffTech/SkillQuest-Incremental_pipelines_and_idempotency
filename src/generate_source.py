@@ -3,6 +3,7 @@ import random
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+import argparse
 
 from src.common import create_spark_session
 
@@ -125,7 +126,7 @@ def generate_records(
     return records
 
 
-def main():
+def main(simulate_failure=False):
 
     spark = create_spark_session("GenerateInventorySource")
 
