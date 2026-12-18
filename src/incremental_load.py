@@ -5,6 +5,7 @@ from delta.tables import DeltaTable
 from src.common import create_spark_session
 from src.generate_source import SOURCE_PATH
 from src.initialize_watermark import WATERMARK_PATH, PIPELINE_NAME
+from src.initialize_target import TARGET_PATH
 
 from datetime import datetime
 
@@ -87,6 +88,69 @@ def extract_incremental_records(
     )
 
 
+def merge_into_target(spark, incremental_df):
+
+    target_table = DeltaTable.forPath(
+        spark,
+        str(TARGET_PATH)
+    )
+
+    target_count_before = target_table.toDF().count()
+
+    print("\n--- Delta MERGE ---")
+
+    print(f"Target row count before MERGE: {target_count_before}")
+
+    # Validate incoming MERGE keys
+    invalid_keys = incremental_df.filter(
+        F.col("movement_id").isNull()
+        | F.col("updated_at").isNull()
+    ).count()
+
+    if invalid_keys > 0:
+        raise ValueError("Incoming records contain invalid MERGE keys or timestamps.")
+
+    duplicate_keys = (
+        incremental_df.groupBy("movement_id")
+        .count()
+        .filter(F.col("count") > 1)
+        .count()
+    )
+
+    if duplicate_keys > 0:
+        raise ValueError("Duplicate movement IDs detected in source batch.")
+
+    # Execute MERGE
+    (
+        target_table.alias("target")
+        .merge(
+            incremental_df.alias("source"),
+            "target.movement_id = source.movement_id"
+        )
+        .whenMatchedUpdateAll(
+            condition="source.updated_at > target.updated_at"
+        )
+        .whenNotMatchedInsertAll()
+        .execute()
+    )
+
+    # Retrieve Delta MERGE metrics
+    merge_metrics = (
+        target_table.history(1)
+        .select("operationMetrics")
+        .first()["operationMetrics"]
+    )
+
+    print(f"Source records: {merge_metrics.get('numSourceRows', 'N/A')}")
+    print(f"Inserted records: {merge_metrics.get('numTargetRowsInserted', 'N/A')}")
+    print(f"Updated records: {merge_metrics.get('numTargetRowsUpdated', 'N/A')}")
+
+    target_count_after = target_table.toDF().count()
+
+    print(f"Target row count after MERGE: {target_count_after}")
+
+    print("\nDelta MERGE completed successfully!")
+
 def main():
 
     spark = create_spark_session("IncrementalInventoryLoad")
@@ -145,6 +209,9 @@ def main():
         ).show(truncate=False)
 
         print("\nIncremental extraction completed successfully!")
+
+        # 8. MERGE extracted records into target
+        merge_into_target(spark, incremental_df)
 
         # The watermark must NOT be updated at this stage.
         # MERGE and target validation have not been implemented.
